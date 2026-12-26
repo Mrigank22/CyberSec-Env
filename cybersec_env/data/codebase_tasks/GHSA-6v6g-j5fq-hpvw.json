@@ -1,0 +1,290 @@
+{
+  "id": "GHSA-6v6g-j5fq-hpvw",
+  "aliases": [
+    "CVE-2024-4941",
+    "PYSEC-2024-184"
+  ],
+  "cwes": [
+    "CWE-20",
+    "CWE-22"
+  ],
+  "severity": "HIGH",
+  "package": "gradio",
+  "repo": {
+    "owner": "gradio-app",
+    "name": "gradio",
+    "url": "https://github.com/gradio-app/gradio"
+  },
+  "base_commit": "929d216d49aa05614bc83f0761cf7b1cd803d8fe",
+  "fix_commit": "ee1e2942e0a1ae84a08a05464e41c8108a03fa9c",
+  "python_requires": ">=3.8",
+  "changed_source_files": [
+    "gradio/components/base.py",
+    "gradio/components/json_component.py",
+    "gradio/data_classes.py",
+    "gradio/helpers.py",
+    "gradio/processing_utils.py"
+  ],
+  "changed_test_files": [
+    "test/components/test_json.py",
+    "test/test_helpers.py",
+    "test/test_processing_utils.py"
+  ],
+  "source_patch": "diff --git a/gradio/components/base.py b/gradio/components/base.py\nindex 99ecdbd..7bdb819 100644\n--- a/gradio/components/base.py\n+++ b/gradio/components/base.py\n@@ -19,7 +19,7 @@ import gradio_client.utils as client_utils\n from gradio import utils\n from gradio.blocks import Block, BlockContext\n from gradio.component_meta import ComponentMeta\n-from gradio.data_classes import GradioDataModel\n+from gradio.data_classes import GradioDataModel, JsonData\n from gradio.events import EventListener\n from gradio.layouts import Form\n from gradio.processing_utils import move_files_to_cache\n@@ -298,6 +298,8 @@ class Component(ComponentBase, Block):\n             payload = self.data_model.from_json(payload)\n             Path(flag_dir).mkdir(exist_ok=True)\n             payload = payload.copy_to_dir(flag_dir).model_dump()\n+        if isinstance(payload, JsonData):\n+            payload = payload.model_dump()\n         if not isinstance(payload, str):\n             payload = json.dumps(payload)\n         return payload\ndiff --git a/gradio/components/json_component.py b/gradio/components/json_component.py\nindex 1d50074..6f70d4e 100644\n--- a/gradio/components/json_component.py\n+++ b/gradio/components/json_component.py\n@@ -9,6 +9,7 @@ import orjson\n from gradio_client.documentation import document\n \n from gradio.components.base import Component\n+from gradio.data_classes import JsonData\n from gradio.events import Events\n \n \n@@ -77,7 +78,7 @@ class JSON(Component):\n         \"\"\"\n         return payload\n \n-    def postprocess(self, value: dict | list | str | None) -> dict | list | None:\n+    def postprocess(self, value: dict | list | str | None) -> JsonData | None:\n         \"\"\"\n         Parameters:\n             value: Expects a valid JSON `str` -- or a `list` or `dict` that can be serialized to a JSON string. The `list` or `dict` value can contain numpy arrays.\n@@ -87,16 +88,19 @@ class JSON(Component):\n         if value is None:\n             return None\n         if isinstance(value, str):\n-            return orjson.loads(value)\n+            return JsonData(orjson.loads(value))\n         else:\n             # Use orjson to convert NumPy arrays and datetime objects to JSON.\n             # This ensures a backward compatibility with the previous behavior.\n             # See https://github.com/gradio-app/gradio/pull/8041\n-            return orjson.loads(\n-                orjson.dumps(\n-                    value,\n-                    option=orjson.OPT_SERIALIZE_NUMPY | orjson.OPT_PASSTHROUGH_DATETIME,\n-                    default=str,\n+            return JsonData(\n+                orjson.loads(\n+                    orjson.dumps(\n+                        value,\n+                        option=orjson.OPT_SERIALIZE_NUMPY\n+                        | orjson.OPT_PASSTHROUGH_DATETIME,\n+                        default=str,\n+                    )\n                 )\n             )\n \ndiff --git a/gradio/data_classes.py b/gradio/data_classes.py\nindex e82da14..bcdd12f 100644\n--- a/gradio/data_classes.py\n+++ b/gradio/data_classes.py\n@@ -16,7 +16,7 @@ from gradio_client.utils import traverse\n from . import wasm_utils\n \n if not wasm_utils.IS_WASM or TYPE_CHECKING:\n-    from pydantic import BaseModel, RootModel, ValidationError\n+    from pydantic import BaseModel, JsonValue, RootModel, ValidationError\n else:\n     # XXX: Currently Pyodide V2 is not available on Pyodide,\n     # so we install V1 for the Wasm version.\n@@ -25,6 +25,8 @@ else:\n     from pydantic import BaseModel as BaseModelV1\n     from pydantic import ValidationError, schema_of\n \n+    JsonValue = Any\n+\n     # Map V2 method calls to V1 implementations.\n     # Ref: https://docs.pydantic.dev/latest/migration/#changes-to-pydanticbasemodel\n     class BaseModelMeta(type(BaseModelV1)):\n@@ -161,6 +163,12 @@ class GradioBaseModel(ABC):\n         pass\n \n \n+class JsonData(RootModel):\n+    \"\"\"JSON data returned from a component that should not be modified further.\"\"\"\n+\n+    root: JsonValue\n+\n+\n class GradioModel(GradioBaseModel, BaseModel):\n     @classmethod\n     def from_json(cls, x) -> GradioModel:\ndiff --git a/gradio/helpers.py b/gradio/helpers.py\nindex 4c9c7b5..ce63a36 100644\n--- a/gradio/helpers.py\n+++ b/gradio/helpers.py\n@@ -933,6 +933,7 @@ def special_args(\n         ):\n             event_data_index = i\n             if inputs is not None and event_data is not None:\n+                processing_utils.check_all_files_in_cache(event_data._data)\n                 inputs.insert(i, type_hint(event_data.target, event_data._data))\n         elif (\n             param.default is not param.empty and inputs is not None and len(inputs) <= i\ndiff --git a/gradio/processing_utils.py b/gradio/processing_utils.py\nindex 40ac2b9..3c0d4b7 100644\n--- a/gradio/processing_utils.py\n+++ b/gradio/processing_utils.py\n@@ -20,7 +20,8 @@ from gradio_client import utils as client_utils\n from PIL import Image, ImageOps, PngImagePlugin\n \n from gradio import utils, wasm_utils\n-from gradio.data_classes import FileData, GradioModel, GradioRootModel\n+from gradio.data_classes import FileData, GradioModel, GradioRootModel, JsonData\n+from gradio.exceptions import Error\n from gradio.utils import abspath, get_upload_folder, is_in_or_equal\n \n with warnings.catch_warnings():\n@@ -341,6 +342,20 @@ def move_resource_to_block_cache(\n     return block.move_resource_to_block_cache(url_or_file_path)\n \n \n+def check_all_files_in_cache(data: JsonData):\n+    def _in_cache(d: dict):\n+        if (\n+            (path := d.get(\"path\", \"\"))\n+            and not client_utils.is_http_url_like(path)\n+            and not is_in_or_equal(path, get_upload_folder())\n+        ):\n+            raise Error(\n+                f\"File {path} is not in the cache folder and cannot be accessed.\"\n+            )\n+\n+    client_utils.traverse(data, _in_cache, client_utils.is_file_obj)\n+\n+\n def move_files_to_cache(\n     data: Any,\n     block: Block,\n@@ -475,7 +490,6 @@ async def async_move_files_to_cache(\n \n     if isinstance(data, (GradioRootModel, GradioModel)):\n         data = data.model_dump()\n-\n     return await client_utils.async_traverse(\n         data, _move_to_cache, client_utils.is_file_obj\n     )\n",
+  "test_patch": "diff --git a/test/components/test_json.py b/test/components/test_json.py\nindex 722dc80..cfa6430 100644\n--- a/test/components/test_json.py\n+++ b/test/components/test_json.py\n@@ -75,7 +75,7 @@ class TestJSON:\n             await iface.process_api(\n                 0, [{\"data\": y_data, \"headers\": [\"gender\", \"age\"]}], state={}\n             )\n-        )[\"data\"][0] == {\n+        )[\"data\"][0].model_dump() == {\n             \"M\": 35,\n             \"F\": 25,\n             \"O\": 20,\n@@ -95,5 +95,8 @@ class TestJSON:\n     def test_postprocess_returns_json_serializable_value(self, value, expected):\n         json_component = gr.JSON()\n         postprocessed_value = json_component.postprocess(value)\n-        assert postprocessed_value == expected\n-        assert json.loads(json.dumps(postprocessed_value)) == expected\n+        if postprocessed_value is None:\n+            assert value is None\n+        else:\n+            assert postprocessed_value.model_dump() == expected\n+            assert json.loads(json.dumps(postprocessed_value.model_dump())) == expected\ndiff --git a/test/test_helpers.py b/test/test_helpers.py\nindex f25043d..2a31cbd 100644\n--- a/test/test_helpers.py\n+++ b/test/test_helpers.py\n@@ -17,7 +17,7 @@ from starlette.testclient import TestClient\n from tqdm import tqdm\n \n import gradio as gr\n-from gradio import utils\n+from gradio import helpers, utils\n \n \n @patch(\"gradio.utils.get_cache_folder\", return_value=Path(tempfile.mkdtemp()))\n@@ -879,3 +879,21 @@ async def test_info_isolation(async_handler: bool):\n \n     assert alice_logs == \"Hello Alice\"\n     assert bob_logs == \"Hello Bob\"\n+\n+\n+def test_check_event_data_in_cache():\n+    def get_select_index(evt: gr.SelectData):\n+        return evt.index\n+\n+    with pytest.raises(gr.Error):\n+        helpers.special_args(\n+            get_select_index,\n+            inputs=[],\n+            event_data=helpers.EventData(\n+                None,\n+                {\n+                    \"index\": {\"path\": \"foo\", \"meta\": {\"_type\": \"gradio.FileData\"}},\n+                    \"value\": \"whatever\",\n+                },\n+            ),\n+        )\ndiff --git a/test/test_processing_utils.py b/test/test_processing_utils.py\nindex 1fa5c03..2369fd9 100644\n--- a/test/test_processing_utils.py\n+++ b/test/test_processing_utils.py\n@@ -11,7 +11,7 @@ import pytest\n from gradio_client import media_data\n from PIL import Image, ImageCms\n \n-from gradio import processing_utils, utils\n+from gradio import components, data_classes, processing_utils, utils\n \n \n class TestTempFileManagement:\n@@ -382,3 +382,32 @@ def test_hash_url_encodes_url():\n     assert processing_utils.hash_url(\n         \"https://www.gradio.app/image 1.jpg\"\n     ) == processing_utils.hash_bytes(b\"https://www.gradio.app/image 1.jpg\")\n+\n+\n+@pytest.mark.asyncio\n+async def test_json_data_not_moved_to_cache():\n+    data = data_classes.JsonData(\n+        root={\n+            \"file\": {\n+                \"path\": \"path\",\n+                \"url\": \"/file=path\",\n+                \"meta\": {\"_type\": \"gradio.FileData\"},\n+            }\n+        }\n+    )\n+    assert (\n+        processing_utils.move_files_to_cache(data, components.Number(), False) == data\n+    )\n+    assert processing_utils.move_files_to_cache(data, components.Number(), True) == data\n+    assert (\n+        await processing_utils.async_move_files_to_cache(\n+            data, components.Number(), False\n+        )\n+        == data\n+    )\n+    assert (\n+        await processing_utils.async_move_files_to_cache(\n+            data, components.Number(), True\n+        )\n+        == data\n+    )\n",
+  "summary": "Local file inclusion in gradio",
+  "era": "post_cutoff",
+  "verified": true,
+  "instruction": "The package `gradio` has a security vulnerability (CWE-20, CWE-22). A regression test describing the required secure behaviour has been added to the repository. Modify the package source so the test passes while keeping existing behaviour intact. Do not edit tests.",
+  "f2p_tests": [
+    "test.components.test_json.TestJSON::test_in_interface",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[True-True]",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[value2-expected2]",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[value3-expected3]",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[value4-expected4]",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[value5-expected5]",
+    "test.test_helpers::test_check_event_data_in_cache",
+    "test.test_processing_utils::test_json_data_not_moved_to_cache"
+  ],
+  "p2p_tests": [
+    "test.components.test_json.TestJSON::test_chatbot_selectable_in_config",
+    "test.components.test_json.TestJSON::test_component_functions",
+    "test.components.test_json.TestJSON::test_postprocess_returns_json_serializable_value[None-None]",
+    "test.test_helpers.TestExamples::test_examples_per_page",
+    "test.test_helpers.TestExamples::test_handle_directory",
+    "test.test_helpers.TestExamples::test_handle_directory_with_log_file",
+    "test.test_helpers.TestExamples::test_handle_multiple_inputs",
+    "test.test_helpers.TestExamples::test_handle_single_input",
+    "test.test_helpers.TestExamples::test_no_postprocessing",
+    "test.test_helpers.TestExamples::test_no_preprocessing",
+    "test.test_helpers.TestExamplesDataset::test_all_headers",
+    "test.test_helpers.TestExamplesDataset::test_no_headers",
+    "test.test_helpers.TestExamplesDataset::test_some_headers",
+    "test.test_helpers.TestProcessExamples::test_caching",
+    "test.test_helpers.TestProcessExamples::test_caching_audio",
+    "test.test_helpers.TestProcessExamples::test_caching_image",
+    "test.test_helpers.TestProcessExamples::test_caching_with_async_generators",
+    "test.test_helpers.TestProcessExamples::test_caching_with_batch",
+    "test.test_helpers.TestProcessExamples::test_caching_with_batch_multiple_outputs",
+    "test.test_helpers.TestProcessExamples::test_caching_with_dict",
+    "test.test_helpers.TestProcessExamples::test_caching_with_generators",
+    "test.test_helpers.TestProcessExamples::test_caching_with_generators_and_streamed_output",
+    "test.test_helpers.TestProcessExamples::test_caching_with_mix_update",
+    "test.test_helpers.TestProcessExamples::test_caching_with_non_io_component",
+    "test.test_helpers.TestProcessExamples::test_caching_with_update",
+    "test.test_helpers.TestProcessExamples::test_raise_helpful_error_message_if_providing_partial_examples",
+    "test.test_helpers::test_examples_keep_all_suffixes",
+    "test.test_helpers::test_make_waveform_raises_if_ffmpeg_fails",
+    "test.test_helpers::test_multiple_file_flagging",
+    "test.test_helpers::test_setting_cache_dir_env_variable",
+    "test.test_processing_utils.TestAudioPreprocessing::test_audio_from_file",
+    "test.test_processing_utils.TestAudioPreprocessing::test_audio_to_file",
+    "test.test_processing_utils.TestAudioPreprocessing::test_convert_to_16_bit_wav",
+    "test.test_processing_utils.TestImagePreprocessing::test_encode_array_to_base64",
+    "test.test_processing_utils.TestImagePreprocessing::test_encode_pil_to_base64",
+    "test.test_processing_utils.TestImagePreprocessing::test_encode_pil_to_temp_file_metadata_color_profile",
+    "test.test_processing_utils.TestImagePreprocessing::test_encode_plot_to_base64",
+    "test.test_processing_utils.TestImagePreprocessing::test_np_pil_encode_to_the_same",
+    "test.test_processing_utils.TestImagePreprocessing::test_resize_and_crop",
+    "test.test_processing_utils.TestImagePreprocessing::test_save_pil_to_file_keeps_pnginfo",
+    "test.test_processing_utils.TestOutputPreprocessing::test_float_conversion_dtype",
+    "test.test_processing_utils.TestOutputPreprocessing::test_subclass_conversion",
+    "test.test_processing_utils.TestTempFileManagement::test_hash_file",
+    "test.test_processing_utils.TestTempFileManagement::test_make_temp_copy_if_needed",
+    "test.test_processing_utils.TestTempFileManagement::test_save_b64_to_cache",
+    "test.test_processing_utils.TestVideoProcessing::test_video_conversion_returns_original_video_if_fails",
+    "test.test_processing_utils.TestVideoProcessing::test_video_has_playable_codecs_catches_exceptions[exception_to_raise1]",
+    "test.test_processing_utils.TestVideoProcessing::test_video_has_playable_codecs_catches_exceptions[exception_to_raise2]",
+    "test.test_processing_utils.TestVideoProcessing::test_video_has_playable_codecs_catches_exceptions[raise_ffmpy_runtime_exception]",
+    "test.test_processing_utils::test_add_root_url",
+    "test.test_processing_utils::test_hash_url_encodes_url"
+  ],
+  "test_files": [
+    "test/components/test_json.py",
+    "test/test_helpers.py",
+    "test/test_processing_utils.py"
+  ],
+  "python": "3.8",
+  "n_before_pass": 51,
+  "n_after_pass": 59,
+  "reference": {
+    "schema": 1,
+    "advisory": {
+      "id": "GHSA-6v6g-j5fq-hpvw",
+      "summary": "Local file inclusion in gradio",
+      "details": "A local file inclusion vulnerability exists in the JSON component of gradio-app/gradio and was discovered in version 4.25. The vulnerability arises from improper input validation in the `postprocess()` function within `gradio/components/json_component.py`, where a user-controlled string is parsed as JSON. If the parsed JSON object contains a `path` key, the specified file is moved to a temporary directory, making it possible to retrieve it later via the `/file=..` endpoint. This issue is due to the `processing_utils.move_files_to_cache()` function traversing any object passed to it, looking for a dictionary with a `path` key, and then copying the specified file to a temporary directory. The vulnerability can be exploited by an attacker to read files on the remote system, posing a significant security risk.",
+      "aliases": [
+        "CVE-2024-4941",
+        "PYSEC-2024-184"
+      ],
+      "published": "2024-06-06T18:30:58Z",
+      "modified": "2025-10-16T07:59:21.927382Z",
+      "severity": "HIGH",
+      "cwe_ids": [
+        "CWE-20",
+        "CWE-22"
+      ],
+      "affected": [
+        {
+          "package": "gradio",
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "4.31.3"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {
+          "type": "ADVISORY",
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-4941"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/gradio-app/gradio/commit/ee1e2942e0a1ae84a08a05464e41c8108a03fa9c"
+        },
+        {
+          "type": "PACKAGE",
+          "url": "https://github.com/gradio-app/gradio"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/pypa/advisory-database/tree/main/vulns/gradio/PYSEC-2024-184.yaml"
+        },
+        {
+          "type": "WEB",
+          "url": "https://huntr.com/bounties/39889ce1-298d-4568-aecd-7ae40c2ca58e"
+        }
+      ],
+      "source": "https://api.osv.dev/v1/vulns/GHSA-6v6g-j5fq-hpvw",
+      "related_advisories": [
+        {
+          "id": "PYSEC-2024-184",
+          "summary": "",
+          "details": "A local file inclusion vulnerability exists in the JSON component of gradio-app/gradio version 4.25. The vulnerability arises from improper input validation in the `postprocess()` function within `gradio/components/json_component.py`, where a user-controlled string is parsed as JSON. If the parsed JSON object contains a `path` key, the specified file is moved to a temporary directory, making it possible to retrieve it later via the `/file=..` endpoint. This issue is due to the `processing_utils.move_files_to_cache()` function traversing any object passed to it, looking for a dictionary with a `path` key, and then copying the specified file to a temporary directory. The vulnerability can be exploited by an attacker to read files on the remote system, posing a significant security risk.",
+          "source": "https://api.osv.dev/v1/vulns/PYSEC-2024-184"
+        }
+      ],
+      "status": "ok"
+    },
+    "fix_commit": {
+      "status": "ok",
+      "sha": "ee1e2942e0a1ae84a08a05464e41c8108a03fa9c",
+      "authored_at": "2024-05-15T17:38:50-04:00",
+      "committed_at": "2024-05-15T21:38:50Z",
+      "message": "Ensure JSON component outputs handled properly in postprocess (#8292)\n\n* Add code\n\n* Json postprocess\n\n* add changeset\n\n* add changeset\n\n* Fix json tests\n\n* fix flag\n\n* Address comments\n\n---------\n\nCo-authored-by: gradio-pr-bot <<email>>",
+      "url": "https://github.com/gradio-app/gradio/commit/ee1e2942e0a1ae84a08a05464e41c8108a03fa9c"
+    },
+    "pull_requests": [
+      {
+        "status": "ok",
+        "number": 8292,
+        "url": "https://github.com/gradio-app/gradio/pull/8292",
+        "title": "Ensure JSON component outputs handled properly in postprocess",
+        "body": "## Description\r\n\r\n* Makes sure json component outputs do not get moved to cache\r\n* `EventData` instances must only reference data in the cache\r\n\r\n## 🎯 PRs Should Target Issues\r\n\r\nBefore your create a PR, please check to see if there is [an existing issue](https://github.com/gradio-app/gradio/issues) for this change. If not, please create an issue before you create this PR, unless the fix is very small. \r\n\r\nNot adhering to this guideline will result in the PR being closed. \r\n\r\n## Tests\r\n\r\n1. PRs will only be merged if tests pass on CI. To run the tests locally, please set up [your Gradio environment locally](https://github.com/gradio-app/gradio/blob/main/CONTRIBUTING.md) and run the tests: `bash scripts/run_all_tests.sh`\r\n\r\n2. You may need to run the linters: `bash scripts/format_backend.sh` and `bash scripts/format_frontend.sh`\r\n  \r\n",
+        "merged_at": "2024-05-15T21:38:51Z",
+        "merge_commit_sha": "ee1e2942e0a1ae84a08a05464e41c8108a03fa9c"
+      }
+    ],
+    "pull_requests_status": "ok",
+    "enriched_at": "2026-10-18T23:38:58+00:00",
+    "note": "Human-written context from OSV and the project's git history. Answer-bearing: never include in model prompts."
+  },
+  "stability": {
+    "runs": 3,
+    "f2p_dropped": 0,
+    "p2p_dropped": 0
+  },
+  "pip_freeze": [
+    "aiofiles==23.2.1",
+    "altair==5.4.1",
+    "annotated-doc==0.0.4",
+    "annotated-types==0.7.0",
+    "anyio==4.5.2",
+    "attrs==25.3.0",
+    "certifi==2026.10.23",
+    "charset-normalizer==3.5.2",
+    "click==8.1.8",
+    "contourpy==1.1.1",
+    "cycler==0.12.1",
+    "exceptiongroup==1.3.1",
+    "fastapi==0.124.4",
+    "ffmpy==0.5.0",
+    "filelock==3.16.1",
+    "fonttools==4.57.0",
+    "freezegun==1.5.5",
+    "fsspec==2025.3.0",
+    "gradio_client==0.16.3",
+    "h11==0.16.0",
+    "hf-xet==1.8.0",
+    "httpcore==1.0.9",
+    "httpx==0.28.1",
+    "huggingface_hub==0.36.2",
+    "idna==3.15",
+    "importlib_resources==6.4.5",
+    "iniconfig==2.1.0",
+    "Jinja2==3.1.6",
+    "jsonschema==4.23.0",
+    "jsonschema-specifications==2023.12.1",
+    "kiwisolver==1.4.7",
+    "markdown-it-py==3.0.0",
+    "MarkupSafe==2.1.5",
+    "matplotlib==3.7.5",
+    "mdurl==0.1.2",
+    "mock==5.2.0",
+    "narwhals==1.42.1",
+    "nose==1.3.7",
+    "numpy==1.24.4",
+    "orjson==3.10.15",
+    "packaging==26.2",
+    "pandas==2.0.3",
+    "pillow==10.4.0",
+    "pip==23.0.1",
+    "pkgutil_resolve_name==1.3.10",
+    "pluggy==1.5.0",
+    "pydantic==2.10.6",
+    "pydantic_core==2.27.2",
+    "pydub==0.25.1",
+    "Pygments==2.19.2",
+    "pyparsing==3.1.4",
+    "pytest==8.3.5",
+    "pytest-asyncio==0.24.0",
+    "pytest-mock==3.14.1",
+    "python-dateutil==3.0.0",
+    "python-multipart==0.0.20",
+    "pytz==2026.6",
+    "PyYAML==6.0.3",
+    "referencing==0.35.1",
+    "requests==2.32.4",
+    "requests-mock==1.12.1",
+    "responses==0.26.3",
+    "rich==14.3.4",
+    "rpds-py==0.20.1",
+    "ruff==0.17.5",
+    "semantic-version==2.10.0",
+    "setuptools==57.5.0",
+    "shellingham==1.5.4",
+    "six==1.17.0",
+    "sniffio==1.3.1",
+    "starlette==0.44.0",
+    "tomli==2.5.0",
+    "tomlkit==0.12.0",
+    "tqdm==4.70.1",
+    "typer==0.20.1",
+    "typing_extensions==4.13.2",
+    "tzdata==2026.6",
+    "urllib3==2.2.3",
+    "uvicorn==0.33.0",
+    "websockets==11.0.3",
+    "wheel==0.44.0",
+    "zipp==3.20.2"
+  ]
+}

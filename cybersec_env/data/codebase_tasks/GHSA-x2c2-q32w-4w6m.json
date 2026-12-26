@@ -1,0 +1,272 @@
+{
+  "id": "GHSA-x2c2-q32w-4w6m",
+  "aliases": [
+    "CVE-2024-24567",
+    "PYSEC-2024-151"
+  ],
+  "cwes": [
+    "CWE-754"
+  ],
+  "severity": "MODERATE",
+  "package": "vyper",
+  "repo": {
+    "owner": "vyperlang",
+    "name": "vyper",
+    "url": "https://github.com/vyperlang/vyper"
+  },
+  "base_commit": "768b3e9baa04264980ea2fc5600e2f2356b69d3b",
+  "fix_commit": "a2df08888c318713742c57f71465f32a1c27ed72",
+  "python_requires": ">=3.10,<4",
+  "changed_source_files": [
+    "vyper/builtins/functions.py"
+  ],
+  "changed_test_files": [
+    "tests/functional/builtins/codegen/test_raw_call.py"
+  ],
+  "source_patch": "diff --git a/vyper/builtins/functions.py b/vyper/builtins/functions.py\nindex 8ee6f5f..50ab4da 100644\n--- a/vyper/builtins/functions.py\n+++ b/vyper/builtins/functions.py\n@@ -1114,13 +1114,16 @@ class RawCall(BuiltinFunctionT):\n \n         if delegate_call and static_call:\n             raise ArgumentException(\n-                \"Call may use one of `is_delegate_call` or `is_static_call`, not both\", expr\n+                \"Call may use one of `is_delegate_call` or `is_static_call`, not both\"\n             )\n+\n+        if (delegate_call or static_call) and value.value != 0:\n+            raise ArgumentException(\"value= may not be passed for static or delegate calls!\")\n+\n         if not static_call and context.is_constant():\n             raise StateAccessViolation(\n                 f\"Cannot make modifying calls from {context.pp_constancy()},\"\n-                \" use `is_static_call=True` to perform this action\",\n-                expr,\n+                \" use `is_static_call=True` to perform this action\"\n             )\n \n         if data.value == \"~calldata\":\n",
+  "test_patch": "diff --git a/tests/functional/builtins/codegen/test_raw_call.py b/tests/functional/builtins/codegen/test_raw_call.py\nindex 4d37176..b75b5da 100644\n--- a/tests/functional/builtins/codegen/test_raw_call.py\n+++ b/tests/functional/builtins/codegen/test_raw_call.py\n@@ -608,6 +608,22 @@ def foo(_addr: address):\n     (\n         \"\"\"\n @external\n+def foo(_addr: address):\n+    raw_call(_addr, method_id(\"foo()\"), is_delegate_call=True, value=1)\n+    \"\"\",\n+        ArgumentException,\n+    ),\n+    (\n+        \"\"\"\n+@external\n+def foo(_addr: address):\n+    raw_call(_addr, method_id(\"foo()\"), is_static_call=True, value=1)\n+    \"\"\",\n+        ArgumentException,\n+    ),\n+    (\n+        \"\"\"\n+@external\n @view\n def foo(_addr: address):\n     raw_call(_addr, 256)\n",
+  "summary": "Vyper's raw_call `value=` kwargs not disabled for static and delegate calls",
+  "era": "recent",
+  "verified": true,
+  "instruction": "The package `vyper` has a security vulnerability (CWE-754). A regression test describing the required secure behaviour has been added to the repository. Modify the package source so the test passes while keeping existing behaviour intact. Do not edit tests.",
+  "f2p_tests": [
+    "tests.functional.builtins.codegen.test_raw_call::test_invalid_type_exception[False-source_code2-ArgumentException]",
+    "tests.functional.builtins.codegen.test_raw_call::test_invalid_type_exception[False-source_code3-ArgumentException]"
+  ],
+  "p2p_tests": [
+    "tests.functional.builtins.codegen.test_raw_call::test_checkable_raw_call[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_delegate_call[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_forward_calldata[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_gas[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_invalid_type_exception[False-\\n@external\\n@view\\ndef foo(_addr: address):\\n    raw_call(_addr, 256)\\n    -InvalidType]",
+    "tests.functional.builtins.codegen.test_raw_call::test_invalid_type_exception[False-\\n@external\\n@view\\ndef foo(_addr: address):\\n    raw_call(_addr, method_id(\"foo()\"))\\n    -StateAccessViolation]",
+    "tests.functional.builtins.codegen.test_raw_call::test_invalid_type_exception[False-source_code1-ArgumentException]",
+    "tests.functional.builtins.codegen.test_raw_call::test_max_outsize_0[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_max_outsize_0_call[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_max_outsize_0_no_revert_on_failure[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_max_outsize_exceeds_returndatasize[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_multiple_levels2[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_multiple_levels[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_clean_mem2[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_clean_mem3[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_clean_mem_kwargs_gas[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_clean_mem_kwargs_value[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_msg_data_clean_mem[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_raw_call_non_memory[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_returndatasize_exceeds_max_outsize[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_returndatasize_matches_max_outsize[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_static_call[False]",
+    "tests.functional.builtins.codegen.test_raw_call::test_static_call_fails_nonpayable[False]"
+  ],
+  "test_files": [
+    "tests/functional/builtins/codegen/test_raw_call.py"
+  ],
+  "python": "3.10",
+  "n_before_pass": 23,
+  "n_after_pass": 25,
+  "reference": {
+    "schema": 1,
+    "advisory": {
+      "id": "GHSA-x2c2-q32w-4w6m",
+      "summary": "Vyper's raw_call `value=` kwargs not disabled for static and delegate calls",
+      "details": "### Summary\nVyper compiler allows passing a value in builtin `raw_call` even if the call is a `delegatecall` or a `staticcall`. But in the context of `delegatecall` and `staticcall` the handling of value is not possible due to the semantics of the respective opcodes, and vyper will silently ignore the `value=` argument.\n\nA contract search was performed and no vulnerable contracts were found in production.\n\n### Details\nThe IR for `raw_call` is built in the `RawCall` class:\nhttps://github.com/vyperlang/vyper/blob/9136169468f317a53b4e7448389aa315f90b95ba/vyper/builtins/functions.py#L1100\n\nHowever, the compiler doesn't validate that if either `delegatecall` or `staticall` are provided as kwargs, that `value` wasn't set. For example, the following compiles without errors:\n```python\nraw_call(self, call_data2, max_outsize=255, is_delegate_call=True, value=msg.value/2)\n```\n\n### Impact\nIf the semantics of the EVM are unknown to the developer, he could suspect that by specifying the `value` kwarg, exactly the given amount will be sent along to the target. However in fact, no `value` will be sent.\n\nHere is an example of an potentially problematic implementation of multicall utilizing the `raw_call` built-in:\n```python\nvalue_accumulator: uint256 = empty(uint256)\n    results: DynArray[Result, max_value(uint8)] = []\n    return_data: Bytes[max_value(uint8)] = b\"\"\n    success: bool = empty(bool)\n    for batch in data:\n        msg_value: uint256 = batch.value\n        value_accumulator = unsafe_add(value_accumulator, msg_value)\n        if (batch.allow_failure == False):\n            return_data = raw_call(self, batch.call_data, max_outsize=255, value=msg_value, is_delegate_call=True)\n            success = True\n            results.append(Result({success: success, return_data: return_data}))\n        else:\n            success, return_data = \\\n                raw_call(self, batch.call_data, max_outsize=255, value=msg_value, is_delegate_call=True, revert_on_failure=False)\n            results.append(Result({success: success, return_data: return_data}))\n    assert msg.value == value_accumulator, \"Multicall: value mismatch\"\n    return results\n```\n\n### Patches\nFixed in https://github.com/vyperlang/vyper/pull/3755\n### Workarounds\n_Is there a way for users to fix or remediate the vulnerability without upgrading?_\n\n### References\n_Are there any links users can visit to find out more?_\n",
+      "aliases": [
+        "CVE-2024-24567",
+        "PYSEC-2024-151"
+      ],
+      "published": "2024-01-30T18:42:28Z",
+      "modified": "2026-09-10T03:50:09.737044532Z",
+      "severity": "MODERATE",
+      "cwe_ids": [
+        "CWE-754"
+      ],
+      "affected": [
+        {
+          "package": "vyper",
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "0.4.0"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {
+          "type": "WEB",
+          "url": "https://github.com/vyperlang/vyper/security/advisories/GHSA-x2c2-q32w-4w6m"
+        },
+        {
+          "type": "ADVISORY",
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2024-24567"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/vyperlang/vyper/pull/3755"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/vyperlang/vyper/commit/a2df08888c318713742c57f71465f32a1c27ed72"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/pypa/advisory-database/tree/main/vulns/vyper/PYSEC-2024-151.yaml"
+        },
+        {
+          "type": "PACKAGE",
+          "url": "https://github.com/vyperlang/vyper"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/vyperlang/vyper/blob/9136169468f317a53b4e7448389aa315f90b95ba/vyper/builtins/functions.py#L1100"
+        }
+      ],
+      "source": "https://api.osv.dev/v1/vulns/GHSA-x2c2-q32w-4w6m",
+      "related_advisories": [
+        {
+          "id": "PYSEC-2024-151",
+          "summary": "",
+          "details": "Vyper is a pythonic Smart Contract Language for the ethereum virtual machine. Vyper compiler allows passing a value in builtin raw_call even if the call is a delegatecall or a staticcall. But in the context of delegatecall and staticcall the handling of value is not possible due to the semantics of the respective opcodes, and vyper will silently ignore the value= argument. If the semantics of the EVM are unknown to the developer, he could suspect that by specifying the `value` kwarg, exactly the given amount will be sent along to the target. This vulnerability affects 0.3.10 and earlier versions.",
+          "source": "https://api.osv.dev/v1/vulns/PYSEC-2024-151"
+        }
+      ],
+      "status": "ok"
+    },
+    "fix_commit": {
+      "status": "ok",
+      "sha": "a2df08888c318713742c57f71465f32a1c27ed72",
+      "authored_at": "2024-01-31T10:05:40-08:00",
+      "committed_at": "2024-01-31T10:05:40-08:00",
+      "message": "fix: disallow `value=` passing for delegate and static raw_calls (#3755)",
+      "url": "https://github.com/vyperlang/vyper/commit/a2df08888c318713742c57f71465f32a1c27ed72"
+    },
+    "pull_requests": [
+      {
+        "status": "ok",
+        "number": 3755,
+        "url": "https://github.com/vyperlang/vyper/pull/3755",
+        "title": "fix: disallow `value=` passing for delegate and static raw_calls",
+        "body": "### What I did\r\nper title. also removed a couple unneeded expr traces\r\n\r\n### How I did it\r\n\r\n### How to verify it\r\n\r\n### Commit message\r\n\r\nCommit message for the final, squashed PR. (Optional, but reviewers will appreciate it! Please see [our commit message style guide](../../master/docs/style-guide.rst#best-practices-1) for what we would ideally like to see in a commit message.)\r\n\r\n### Description for the changelog\r\n\r\n### Cute Animal Picture\r\n\r\n![Put a link to a cute animal picture inside the parenthesis-->]()\r\n",
+        "merged_at": "2024-01-31T18:05:40Z",
+        "merge_commit_sha": "a2df08888c318713742c57f71465f32a1c27ed72"
+      }
+    ],
+    "pull_requests_status": "ok",
+    "enriched_at": "2026-10-18T23:40:09+00:00",
+    "note": "Human-written context from OSV and the project's git history. Answer-bearing: never include in model prompts."
+  },
+  "stability": {
+    "runs": 3,
+    "f2p_dropped": 0,
+    "p2p_dropped": 0
+  },
+  "pip_freeze": [
+    "aiohappyeyeballs==2.7.1",
+    "aiohttp==3.14.5",
+    "aiosignal==1.4.0",
+    "annotated-types==0.8.0",
+    "asttokens==2.4.1",
+    "async-timeout==5.0.1",
+    "attrs==26.1.0",
+    "backports.asyncio.runner==1.2.0",
+    "bitarray==3.12.3",
+    "cached-property==1.5.2",
+    "cbor2==5.9.0",
+    "certifi==2026.10.23",
+    "charset-normalizer==3.5.2",
+    "ckzg==2.1.8",
+    "coverage==7.16.2",
+    "cytoolz==1.2.0",
+    "distlib==0.4.4",
+    "eth-account==0.13.7",
+    "eth-bloom==4.0.0",
+    "eth-hash==0.8.0",
+    "eth-keyfile==0.8.1",
+    "eth-keys==0.4.0",
+    "eth-rlp==3.0.0",
+    "eth-stdlib==0.2.6",
+    "eth-tester==0.9.1b2",
+    "eth-typing==3.5.2",
+    "eth-utils==2.3.2",
+    "eth_abi==5.0.1",
+    "exceptiongroup==1.3.1",
+    "execnet==2.1.2",
+    "filelock==4.1.0",
+    "freezegun==1.5.5",
+    "frozenlist==1.8.0",
+    "hexbytes==2.0.0",
+    "hypothesis==5.49.0",
+    "idna==3.20",
+    "importlib_metadata==9.0.1",
+    "iniconfig==2.3.1",
+    "jsonschema==4.26.0",
+    "jsonschema-specifications==2025.9.1",
+    "lark==1.1.2",
+    "lark-parser==0.12.0",
+    "lru-dict==1.4.1",
+    "mock==5.2.0",
+    "multidict==7.1.0",
+    "mypy_extensions==1.2.0",
+    "nose==1.3.7",
+    "packaging==26.3",
+    "parsimonious==0.9.0",
+    "pip==23.0.1",
+    "platformdirs==4.12.4",
+    "pluggy==1.7.0",
+    "propcache==0.5.4",
+    "protobuf==7.36.2",
+    "py==1.11.0",
+    "py-ecc==6.0.0",
+    "py-evm==0.7.0a4",
+    "pycryptodome==3.24.1",
+    "pydantic==2.14.3",
+    "pydantic_core==2.50.4",
+    "pyethash==0.1.27",
+    "Pygments==2.21.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-cov==2.12.1",
+    "pytest-forked==1.6.0",
+    "pytest-instafail==0.5.0",
+    "pytest-mock==3.17.0",
+    "pytest-split==0.11.0",
+    "pytest-xdist==2.5.0",
+    "python-dateutil==3.0.0",
+    "python-discovery==1.9.5",
+    "PyYAML==6.0.3",
+    "referencing==0.37.0",
+    "regex==2026.9.29",
+    "requests==2.34.2",
+    "requests-mock==1.12.1",
+    "responses==0.26.3",
+    "rlp==3.0.0",
+    "rpds-py==0.30.0",
+    "safe-pysha3==1.0.7",
+    "semantic-version==2.10.0",
+    "setuptools==79.0.1",
+    "six==1.17.0",
+    "sortedcontainers==2.4.0",
+    "toml==0.10.2",
+    "tomli==2.5.0",
+    "toolz==1.2.0",
+    "tox==3.28.0",
+    "trie==2.1.1",
+    "typing-inspection==0.4.5",
+    "typing_extensions==4.16.0",
+    "tzdata==2026.6",
+    "urllib3==2.8.0",
+    "virtualenv==21.14.5",
+    "web3==6.0.0",
+    "websockets==16.1.1",
+    "wheel==0.45.1",
+    "yarl==1.25.1",
+    "zipp==4.1.2"
+  ]
+}

@@ -1,0 +1,206 @@
+{
+  "id": "GHSA-fhpf-pp6p-55qc",
+  "aliases": [
+    "CVE-2022-23607",
+    "PYSEC-2022-26"
+  ],
+  "cwes": [
+    "CWE-200",
+    "CWE-425",
+    "CWE-601"
+  ],
+  "severity": "HIGH",
+  "package": "treq",
+  "repo": {
+    "owner": "twisted",
+    "name": "treq",
+    "url": "https://github.com/twisted/treq"
+  },
+  "base_commit": "d89d553240f1c1e434bb137e5ce53877c54285e6",
+  "fix_commit": "1da6022cc880bbcff59321abe02bf8498b89efb2",
+  "python_requires": ">=3.6",
+  "changed_source_files": [
+    "src/treq/client.py"
+  ],
+  "changed_test_files": [
+    "src/treq/test/test_testing.py",
+    "src/treq/test/test_treq_integration.py"
+  ],
+  "source_patch": "diff --git a/src/treq/client.py b/src/treq/client.py\nindex 213c4fb..0d0c52c 100644\n--- a/src/treq/client.py\n+++ b/src/treq/client.py\n@@ -3,7 +3,7 @@ import mimetypes\n import uuid\n import warnings\n from collections.abc import Mapping\n-from http.cookiejar import CookieJar\n+from http.cookiejar import CookieJar, Cookie\n from urllib.parse import quote_plus, urlencode as _urlencode\n \n from twisted.internet.interfaces import IProtocol\n@@ -30,7 +30,7 @@ from json import dumps as json_dumps\n from treq.auth import add_auth\n from treq import multipart\n from treq.response import _Response\n-from requests.cookies import cookiejar_from_dict, merge_cookies\n+from requests.cookies import merge_cookies\n \n \n _NOTHING = object()\n@@ -43,6 +43,56 @@ def urlencode(query, doseq):\n     return s\n \n \n+def _scoped_cookiejar_from_dict(url_object, cookie_dict):\n+    \"\"\"\n+    Create a CookieJar from a dictionary whose cookies are all scoped to the\n+    given URL's origin.\n+\n+    @note: This does not scope the cookies to any particular path, only the\n+        host, port, and scheme of the given URL.\n+    \"\"\"\n+    cookie_jar = CookieJar()\n+    if cookie_dict is None:\n+        return cookie_jar\n+    for k, v in cookie_dict.items():\n+        secure = url_object.scheme == 'https'\n+        port_specified = not (\n+            (url_object.scheme == \"https\" and url_object.port == 443)\n+            or (url_object.scheme == \"http\" and url_object.port == 80)\n+        )\n+        port = str(url_object.port)\n+        domain = url_object.host\n+        netscape_domain = domain if '.' in domain else domain + '.local'\n+\n+        cookie_jar.set_cookie(\n+            Cookie(\n+                # Scoping\n+                domain=netscape_domain,\n+                port=port,\n+                secure=secure,\n+                port_specified=port_specified,\n+\n+                # Contents\n+                name=k,\n+                value=v,\n+\n+                # Constant/always-the-same stuff\n+                version=0,\n+                path=\"/\",\n+                expires=None,\n+                discard=False,\n+                comment=None,\n+                comment_url=None,\n+                rfc2109=False,\n+                path_specified=False,\n+                domain_specified=False,\n+                domain_initial_dot=False,\n+                rest=[],\n+            )\n+        )\n+    return cookie_jar\n+\n+\n class _BodyBufferingProtocol(proxyForInterface(IProtocol)):\n     def __init__(self, original, buffer, finished):\n         self.original = original\n@@ -98,7 +148,9 @@ class HTTPClient:\n     def __init__(self, agent, cookiejar=None,\n                  data_to_body_producer=IBodyProducer):\n         self._agent = agent\n-        self._cookiejar = cookiejar or cookiejar_from_dict({})\n+        if cookiejar is None:\n+            cookiejar = CookieJar()\n+        self._cookiejar = cookiejar\n         self._data_to_body_producer = data_to_body_producer\n \n     def get(self, url, **kwargs):\n@@ -195,7 +247,7 @@ class HTTPClient:\n             headers.setRawHeaders(b'Content-Type', [contentType])\n \n         if not isinstance(cookies, CookieJar):\n-            cookies = cookiejar_from_dict(cookies)\n+            cookies = _scoped_cookiejar_from_dict(parsed_url, cookies)\n \n         cookies = merge_cookies(self._cookiejar, cookies)\n         wrapped_agent = CookieAgent(self._agent, cookies)\n",
+  "test_patch": "diff --git a/src/treq/test/test_testing.py b/src/treq/test/test_testing.py\nindex 1615472..1d30f9a 100644\n--- a/src/treq/test/test_testing.py\n+++ b/src/treq/test/test_testing.py\n@@ -3,6 +3,7 @@ In-memory treq returns stubbed responses.\n \"\"\"\n from functools import partial\n from inspect import getmembers, isfunction\n+from json import dumps\n \n from unittest.mock import ANY\n \n@@ -32,6 +33,26 @@ class _StaticTestResource(Resource):\n         return b\"I'm a teapot\"\n \n \n+class _RedirectResource(Resource):\n+    \"\"\"\n+    Resource that redirects to a different domain.\n+    \"\"\"\n+    isLeaf = True\n+\n+    def render(self, request):\n+        if b'redirected' not in request.uri:\n+            request.redirect(b'https://example.org/redirected')\n+        return dumps(\n+            {\n+                key.decode(\"charmap\"): [\n+                    value.decode(\"charmap\")\n+                    for value in values\n+                ]\n+                for key, values in\n+                request.requestHeaders.getAllRawHeaders()}\n+        ).encode(\"utf-8\")\n+\n+\n class _NonResponsiveTestResource(Resource):\n     \"\"\"Resource that returns NOT_DONE_YET and never finishes the request\"\"\"\n     isLeaf = True\n@@ -272,8 +293,10 @@ class StubbingTests(TestCase):\n \n     def test_session_persistence_between_requests(self):\n         \"\"\"\n-        Calling request.getSession() in the wrapped resource will return\n-        a session with the same ID, until the sessions are cleaned.\n+        Calling request.getSession() in the wrapped resource will return a\n+        session with the same ID, until the sessions are cleaned; in other\n+        words, cookies are propagated between requests when the result of\n+        C{response.cookies()} is passed to the next request.\n         \"\"\"\n         rsrc = _SessionIdTestResource()\n         stub = StubTreq(rsrc)\n@@ -304,6 +327,24 @@ class StubbingTests(TestCase):\n         sid_4 = self.successResultOf(resp.content())\n         self.assertEqual(sid_3, sid_4)\n \n+    def test_different_domains(self):\n+        \"\"\"\n+        Cookies manually specified as part of a dictionary are not relayed\n+        through redirects.\n+\n+        (This is really more of a test for scoping of cookies within treq\n+        itself, rather than just for testing.)\n+        \"\"\"\n+        rsrc = _RedirectResource()\n+        stub = StubTreq(rsrc)\n+        d = stub.request(\n+            \"GET\", \"http://example.com/\",\n+            cookies={\"not-across-redirect\": \"nope\"}\n+        )\n+        resp = self.successResultOf(d)\n+        received = self.successResultOf(resp.json())\n+        self.assertNotIn('not-across-redirect', received.get('Cookie', [''])[0])\n+\n \n class HasHeadersTests(TestCase):\n     \"\"\"\ndiff --git a/src/treq/test/test_treq_integration.py b/src/treq/test/test_treq_integration.py\nindex 14b81da..1518fb4 100644\n--- a/src/treq/test/test_treq_integration.py\n+++ b/src/treq/test/test_treq_integration.py\n@@ -29,6 +29,7 @@ def print_response(response):\n         print('---')\n         print(response.code)\n         print(response.headers)\n+        print(response.request.headers)\n         text = yield treq.text_content(response)\n         print(text)\n         print('---')\n",
+  "summary": "Unsafe handling of user-specified cookies in treq",
+  "era": "recent",
+  "verified": true,
+  "instruction": "The package `treq` has a security vulnerability (CWE-200, CWE-425, CWE-601). A regression test describing the required secure behaviour has been added to the repository. Modify the package source so the test passes while keeping existing behaviour intact. Do not edit tests.",
+  "f2p_tests": [
+    "src.treq.test.test_testing.StubbingTests::test_different_domains"
+  ],
+  "p2p_tests": [
+    "src.treq.test.test_testing.HasHeadersTests::test_bytes_encoded_forms",
+    "src.treq.test.test_testing.HasHeadersTests::test_case_insensitive_keys",
+    "src.treq.test.test_testing.HasHeadersTests::test_case_sensitive_values",
+    "src.treq.test.test_testing.HasHeadersTests::test_equality_and_strict_subsets_succeed",
+    "src.treq.test.test_testing.HasHeadersTests::test_partial_or_zero_intersection_subsets_fail",
+    "src.treq.test.test_testing.HasHeadersTests::test_repr",
+    "src.treq.test.test_testing.RequestSequenceTests::test_async_failures_logged",
+    "src.treq.test.test_testing.RequestSequenceTests::test_consume_context_manager_fails_on_remaining_requests",
+    "src.treq.test.test_testing.RequestSequenceTests::test_mismatched_request_causes_failure",
+    "src.treq.test.test_testing.RequestSequenceTests::test_unexpected_number_of_request_causes_failure",
+    "src.treq.test.test_testing.RequestSequenceTests::test_works_with_mock_any",
+    "src.treq.test.test_testing.StringStubbingTests::test_interacts_successfully_with_istub",
+    "src.treq.test.test_testing.StubbingTests::test_files_are_rejected",
+    "src.treq.test.test_testing.StubbingTests::test_handles_failing_asynchronous_requests",
+    "src.treq.test.test_testing.StubbingTests::test_handles_invalid_schemes",
+    "src.treq.test.test_testing.StubbingTests::test_handles_successful_asynchronous_requests",
+    "src.treq.test.test_testing.StubbingTests::test_handles_successful_asynchronous_requests_with_response_data",
+    "src.treq.test.test_testing.StubbingTests::test_handles_successful_asynchronous_requests_with_streaming",
+    "src.treq.test.test_testing.StubbingTests::test_passing_in_strange_data_is_rejected",
+    "src.treq.test.test_testing.StubbingTests::test_providing_resource_to_stub_treq",
+    "src.treq.test.test_testing.StubbingTests::test_session_persistence_between_requests",
+    "src.treq.test.test_testing.StubbingTests::test_stubtreq_provides_all_functions_in_treq_all"
+  ],
+  "test_files": [
+    "src/treq/test/test_testing.py",
+    "src/treq/test/test_treq_integration.py"
+  ],
+  "python": "3.11",
+  "n_before_pass": 22,
+  "n_after_pass": 23,
+  "reference": {
+    "schema": 1,
+    "advisory": {
+      "id": "GHSA-fhpf-pp6p-55qc",
+      "summary": "Unsafe handling of user-specified cookies in treq",
+      "details": "### Impact\n\nTreq's request methods (`treq.get`, `treq.post`, `HTTPClient.request`, `HTTPClient.get`, etc.) accept cookies as a dictionary, for example:\n\n```py\ntreq.get('https://example.com/', cookies={'session': '1234'})\n```\n\nSuch cookies are not bound to a single domain, and are therefore sent to *every* domain (\"supercookies\"). This can potentially cause sensitive information to leak upon an HTTP redirect to a different domain., e.g. should `https://example.com` redirect to `http://cloudstorageprovider.com` the latter will receive the cookie `session`.\n\n### Patches\n\nTreq 2021.1.0 and later bind cookies given to request methods (`treq.request`, `treq.get`, `HTTPClient.request`, `HTTPClient.get`, etc.) to the origin of the *url* parameter.\n\n### Workarounds\n\nInstead of passing a dictionary as the *cookies* argument, pass a `http.cookiejar.CookieJar` instance with properly domain- and scheme-scoped cookies in it:\n\n```py\nfrom http.cookiejar import CookieJar\nfrom requests.cookies import create_cookie\n\njar = CookieJar()\njar.add_cookie(\n    create_cookie(\n        name='session',\n        value='1234',\n        domain='example.com',\n        secure=True,\n    ),\n)\nclient = HTTPClient(cookies=jar)\nclient.get('https://example.com/')\n```\n\n### References\n\n* Originally reported at [huntr.dev](https://huntr.dev/bounties/3c9204fc-a3d1-4441-8599-924c5f57e7ae/?token=06d930e37046c914bcb037e85cc227dc7b510b475989fc69837566562ba899277d46b0fb4b1e21cdcb6ddc1b7d9b1ded632cf3a3551ecb89afca16a63b34641284b50479d5195bba2ac09b116f3dd4fad27f54404c2de922c05c8c8b744aec27bb4d4d198cb8b3abf479af0c2d5fbaa10412da7922594ac3eb39)\n* A related issue in the handling of HTTP basic authentication was addressed in Twisted 22.1 ([GHSA-92x2-jw7w-xvvx](https://github.com/twisted/twisted/security/advisories/GHSA-92x2-jw7w-xvvx), CVE-2022-21712).",
+      "aliases": [
+        "CVE-2022-23607",
+        "PYSEC-2022-26"
+      ],
+      "published": "2022-02-01T00:43:38Z",
+      "modified": "2024-11-13T23:23:04.346646Z",
+      "severity": "HIGH",
+      "cwe_ids": [
+        "CWE-200",
+        "CWE-425",
+        "CWE-601"
+      ],
+      "affected": [
+        {
+          "package": "treq",
+          "ranges": [
+            {
+              "type": "ECOSYSTEM",
+              "events": [
+                {
+                  "introduced": "0"
+                },
+                {
+                  "fixed": "22.1.0"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "references": [
+        {
+          "type": "WEB",
+          "url": "https://github.com/twisted/treq/security/advisories/GHSA-fhpf-pp6p-55qc"
+        },
+        {
+          "type": "ADVISORY",
+          "url": "https://nvd.nist.gov/vuln/detail/CVE-2022-23607"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/twisted/treq/commit/1da6022cc880bbcff59321abe02bf8498b89efb2"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/pypa/advisory-database/tree/main/vulns/treq/PYSEC-2022-26.yaml"
+        },
+        {
+          "type": "PACKAGE",
+          "url": "https://github.com/twisted/treq"
+        },
+        {
+          "type": "WEB",
+          "url": "https://github.com/twisted/treq/releases/tag/release-22.1.0"
+        },
+        {
+          "type": "WEB",
+          "url": "https://huntr.dev/bounties/3c9204fc-a3d1-4441-8599-924c5f57e7ae/?token=06d930e37046c914bcb037e85cc227dc7b510b475989fc69837566562ba899277d46b0fb4b1e21cdcb6ddc1b7d9b1ded632cf3a3551ecb89afca16a63b34641284b50479d5195bba2ac09b116f3dd4fad27f54404c2de922c05c8c8b744aec27bb4d4d198cb8b3abf479af0c2d5fbaa10412da7922594ac3eb39"
+        },
+        {
+          "type": "WEB",
+          "url": "https://lists.debian.org/debian-lts-announce/2022/03/msg00025.html"
+        }
+      ],
+      "source": "https://api.osv.dev/v1/vulns/GHSA-fhpf-pp6p-55qc",
+      "related_advisories": [
+        {
+          "id": "PYSEC-2022-26",
+          "summary": "",
+          "details": "treq is an HTTP library inspired by requests but written on top of Twisted's Agents. Treq's request methods (`treq.get`, `treq.post`, etc.) and `treq.client.HTTPClient` constructor accept cookies as a dictionary. Such cookies are not bound to a single domain, and are therefore sent to *every* domain (\"supercookies\"). This can potentially cause sensitive information to leak upon an HTTP redirect to a different domain., e.g. should `https://example.com` redirect to `http://cloudstorageprovider.com` the latter will receive the cookie `session`. Treq 2021.1.0 and later bind cookies given to request methods (`treq.request`, `treq.get`, `HTTPClient.request`, `HTTPClient.get`, etc.) to the origin of the *url* parameter. Users are advised to upgrade. For users unable to upgrade Instead of passing a dictionary as the *cookies* argument, pass a `http.cookiejar.CookieJar` instance with properly domain- and scheme-scoped cookies in it.",
+          "source": "https://api.osv.dev/v1/vulns/PYSEC-2022-26"
+        }
+      ],
+      "status": "ok"
+    },
+    "fix_commit": {
+      "status": "ok",
+      "sha": "1da6022cc880bbcff59321abe02bf8498b89efb2",
+      "authored_at": "2022-01-29T21:12:54-08:00",
+      "committed_at": "2022-01-29T21:12:54-08:00",
+      "message": "Merge pull request from GHSA-fhpf-pp6p-55qc\n\nscope cookies by default",
+      "url": "https://github.com/twisted/treq/commit/1da6022cc880bbcff59321abe02bf8498b89efb2"
+    },
+    "pull_requests": [],
+    "pull_requests_status": "ok",
+    "enriched_at": "2026-10-18T23:39:41+00:00",
+    "note": "Human-written context from OSV and the project's git history. Answer-bearing: never include in model prompts."
+  },
+  "stability": {
+    "runs": 3,
+    "f2p_dropped": 0,
+    "p2p_dropped": 0
+  },
+  "pip_freeze": [
+    "attrs==26.1.0",
+    "Automat==25.4.16",
+    "certifi==2026.10.23",
+    "cffi==2.1.1",
+    "charset-normalizer==3.5.2",
+    "constantly==23.10.4",
+    "cryptography==50.0.2",
+    "freezegun==1.5.5",
+    "hyperlink==21.0.0",
+    "idna==3.20",
+    "Incremental==24.11.0",
+    "iniconfig==2.3.1",
+    "mock==5.2.0",
+    "nose==1.3.7",
+    "packaging==26.3",
+    "pip==24.0",
+    "pluggy==1.7.0",
+    "pycparser==3.12",
+    "Pygments==2.21.0",
+    "pyOpenSSL==26.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "pytest-mock==3.17.0",
+    "python-dateutil==4.0.0",
+    "PyYAML==6.0.3",
+    "requests==2.34.2",
+    "requests-mock==1.12.1",
+    "responses==0.26.3",
+    "service-identity==26.1.0",
+    "setuptools==79.0.1",
+    "Twisted==26.10.0",
+    "typing_extensions==4.16.0",
+    "tzdata==2026.6",
+    "urllib3==2.8.0",
+    "wheel==0.46.3",
+    "zope.interface==8.7"
+  ]
+}
